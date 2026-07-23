@@ -124,7 +124,7 @@ ERROR  node-b: 变量 'x' 引用了 node_a，但 node_a 不在其祖先链上（
 
 > ### 🏗️ 架构师 swd
 >
-> 本 skill 的原始创作者与,实践中沉淀出第一版转换方法论。
+> 本 skill 的原始创作者,实践中沉淀出第一版转换方法论。
 
 也感谢 [Dify](https://github.com/langgenius/dify) 开源社区，本库所有规范均以其源码与官方文档为准。
 
