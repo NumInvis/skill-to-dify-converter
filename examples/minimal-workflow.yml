@@ -1,0 +1,211 @@
+# 最小可导入示例：查询 → LLM 分析 → 保存
+# 覆盖核心模式：code 解析入参、http-request 查询、context 传数据给 LLM、
+# code 解析 LLM 输出、http-request 单变量 body 保存、end 收尾。
+# 节点 id 全部下划线命名（保证 {{#...#}} 可插值）。
+app:
+  name: 示例工作流
+  mode: workflow
+  icon: 🤖
+  icon_background: '#FFEAD5'
+  description: 最小转换示例：查询数据 → LLM 分析 → 保存结果
+kind: app
+version: "0.3.0"
+workflow:
+  features: {}
+  environment_variables:
+    - id: env-base-url
+      name: BASE_URL
+      value_type: string
+      value: 'https://api.example.com'
+      description: 后端服务地址
+  conversation_variables: []
+  graph:
+    nodes:
+      - id: start
+        position: {x: 80, y: 280}
+        data:
+          type: start
+          title: 开始
+          variables:
+            - variable: input_json
+              label: 输入数据
+              type: paragraph
+              required: true
+              max_length: 48000
+
+      - id: parse_input
+        position: {x: 340, y: 280}
+        data:
+          type: code
+          title: 解析入参
+          variables:
+            - variable: input_json
+              value_selector: [start, input_json]
+          code_language: python3
+          code: |
+            import json, re
+
+            def main(input_json: str) -> dict:
+                text = (input_json or "").strip()
+                m = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
+                if m:
+                    text = m.group(1).strip()
+                start = text.find("{")
+                if start < 0:
+                    raise ValueError("输入中未找到 JSON 内容")
+                obj = json.loads(text[start:])
+                if not obj.get("id"):
+                    raise ValueError("缺少必填字段: id")
+                return {"record_id": str(obj["id"])}
+          outputs:
+            record_id: {type: string}
+
+      - id: fetch_data
+        position: {x: 600, y: 280}
+        data:
+          type: http-request
+          title: 查询数据
+          method: post
+          url: "{{#env.BASE_URL#}}/api/v1/query"
+          headers: "Content-Type: application/json"
+          params: ""
+          body:
+            type: json
+            data:
+              - id: body-1
+                key: ""
+                type: text
+                value: '{"id": "{{#parse_input.record_id#}}"}'
+          timeout: {connect: 30, read: 60, write: 30}
+          authorization: {type: no-auth}
+
+      - id: build_prompt
+        position: {x: 860, y: 280}
+        data:
+          type: code
+          title: 组装模型数据
+          variables:
+            - variable: record_id
+              value_selector: [parse_input, record_id]
+            - variable: query_body
+              value_selector: [fetch_data, body]
+          code_language: python3
+          code: |
+            import json
+
+            def main(record_id: str, query_body: str) -> dict:
+                try:
+                    data = json.loads(query_body) if query_body else {}
+                except json.JSONDecodeError:
+                    raise ValueError("查询接口返回非 JSON: " + query_body[:200])
+                items = data.get("items", [])
+                data_prompt = "记录 ID：" + record_id + "\n数据条目（共" + str(len(items)) + "条）：\n" \
+                    + json.dumps(items, ensure_ascii=False)
+                return {"data_prompt": data_prompt, "item_count": len(items)}
+          outputs:
+            data_prompt: {type: string}
+            item_count: {type: number}
+
+      - id: llm_analysis
+        position: {x: 1120, y: 280}
+        data:
+          type: llm
+          title: AI 分析
+          model:
+            provider: ''
+            name: ''
+            mode: chat
+            completion_params:
+              temperature: 0.2
+              max_tokens: 2000
+          prompt_template:
+            - role: system
+              text: |
+                你是数据分析助手。请基于以下数据完成分析。
+                输出必须是合法 JSON 对象：{"summary": "分析结论", "suggestion": "处理建议"}
+                仅基于所给数据分析，未提供的信息不编造。
+
+                {{#context#}}
+          context:
+            enabled: true
+            variable_selector: [build_prompt, data_prompt]
+          structured_output_enabled: false
+          vision:
+            enabled: false
+
+      - id: parse_llm_result
+        position: {x: 1380, y: 280}
+        data:
+          type: code
+          title: 解析模型输出
+          variables:
+            - variable: llm_text
+              value_selector: [llm_analysis, text]
+          code_language: python3
+          code: |
+            import json, re
+
+            def main(llm_text: str) -> dict:
+                text = (llm_text or "").strip()
+                m = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
+                if m:
+                    text = m.group(1).strip()
+                start = text.find("{")
+                if start < 0:
+                    raise ValueError("模型输出中未找到 JSON: " + text[:200])
+                obj = json.loads(text[start:])
+                summary = str(obj.get("summary", "")).strip()
+                suggestion = str(obj.get("suggestion", "")).strip()
+                if not summary:
+                    raise ValueError("模型输出缺少 summary 字段")
+                result = {"summary": summary, "suggestion": suggestion}
+                return {
+                    "summary": summary,
+                    "suggestion": suggestion,
+                    "result_json": json.dumps(result, ensure_ascii=False),
+                }
+          outputs:
+            summary: {type: string}
+            suggestion: {type: string}
+            result_json: {type: string}
+
+      - id: save_result
+        position: {x: 1640, y: 280}
+        data:
+          type: http-request
+          title: 保存结果
+          method: post
+          url: "{{#env.BASE_URL#}}/api/v1/save"
+          headers: "Content-Type: application/json"
+          params: ""
+          body:
+            type: json
+            data:
+              - id: body-1
+                key: ""
+                type: text
+                value: "{{#parse_llm_result.result_json#}}"
+          timeout: {connect: 30, read: 60, write: 30}
+          authorization: {type: no-auth}
+
+      - id: end
+        position: {x: 1900, y: 280}
+        data:
+          type: end
+          title: 结束
+          outputs:
+            - variable: summary
+              value_selector: [parse_llm_result, summary]
+            - variable: suggestion
+              value_selector: [parse_llm_result, suggestion]
+            - variable: save_status
+              value_selector: [save_result, status_code]
+
+    edges:
+      - {id: e1, source: start, target: parse_input, sourceHandle: source, targetHandle: target, type: custom, zIndex: 0, data: {sourceType: start, targetType: code, isInIteration: false, isInLoop: false}}
+      - {id: e2, source: parse_input, target: fetch_data, sourceHandle: source, targetHandle: target, type: custom, zIndex: 0, data: {sourceType: code, targetType: http-request, isInIteration: false, isInLoop: false}}
+      - {id: e3, source: fetch_data, target: build_prompt, sourceHandle: source, targetHandle: target, type: custom, zIndex: 0, data: {sourceType: http-request, targetType: code, isInIteration: false, isInLoop: false}}
+      - {id: e4, source: build_prompt, target: llm_analysis, sourceHandle: source, targetHandle: target, type: custom, zIndex: 0, data: {sourceType: code, targetType: llm, isInIteration: false, isInLoop: false}}
+      - {id: e5, source: llm_analysis, target: parse_llm_result, sourceHandle: source, targetHandle: target, type: custom, zIndex: 0, data: {sourceType: llm, targetType: code, isInIteration: false, isInLoop: false}}
+      - {id: e6, source: parse_llm_result, target: save_result, sourceHandle: source, targetHandle: target, type: custom, zIndex: 0, data: {sourceType: code, targetType: http-request, isInIteration: false, isInLoop: false}}
+      - {id: e7, source: save_result, target: end, sourceHandle: source, targetHandle: target, type: custom, zIndex: 0, data: {sourceType: http-request, targetType: end, isInIteration: false, isInLoop: false}}
